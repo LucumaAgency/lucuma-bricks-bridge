@@ -91,3 +91,17 @@ Pensado para imágenes subidas enormes (p. ej. planos de 8430 px) a las que Word
 expone y la última fila del registro de Post SMTP), `GET /mail/log?limit=5` (registro de Post SMTP sin el cuerpo)
 y `GET /forms/email-source` (ajustes que lee la acción Email de los formularios Bricks, con las líneas de
 confirmación y `wp_mail` del código instalado).
+
+## WP Rocket (1.7.0)
+
+Solo si WP Rocket está activo. Lista cerrada de claves (`ROCKET_KEYS`): caché, minificación, JS, lazyload,
+precarga, fuentes, heartbeat y limpieza de base. Nunca licencia, claves de API, Cloudflare ni Sucuri.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/lucuma-bricks/v1/rocket` | Valores actuales de las claves permitidas y fecha de la copia |
+| POST | `/lucuma-bricks/v1/rocket` | `{"settings": {...}, "purge": true}`: cambia claves (copia previa de la opción completa) |
+| POST | `/lucuma-bricks/v1/rocket/restore` | Vuelve a la copia y vacía la caché |
+| POST | `/lucuma-bricks/v1/rocket/purge` | Vacía caché de páginas y minificados |
+
+El tipo de cada valor sigue al actual (lista, entero o texto); una clave inválida rechaza todo el POST.

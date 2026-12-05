@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Lucuma Bricks Bridge
- * Description: Endpoint REST para leer y escribir el contenido Bricks de una página (y el header/footer de las plantillas) desde fuera (importa JSON en formato bricksCopiedElements). Con respaldo automático y restauración. Desde 1.1.0: tipo y condiciones de plantillas, crear plantillas, clases globales, noindex por página y vista previa privada de borradores. Desde 1.2.0: mapa de enlaces para navegar la vista previa. Desde 1.3.0: reemplazar el archivo de una imagen (mismo ID)  guardando el original. Desde 1.4.0: diagnóstico de correo (envío de prueba con registro) y lectura de los ajustes que usa la acción Email de los formularios Bricks.
- * Version: 1.6.0
+ * Description: Endpoint REST para leer y escribir el contenido Bricks de una página (y el header/footer de las plantillas) desde fuera (importa JSON en formato bricksCopiedElements). Con respaldo automático y restauración. Desde 1.1.0: tipo y condiciones de plantillas, crear plantillas, clases globales, noindex por página y vista previa privada de borradores. Desde 1.2.0: mapa de enlaces para navegar la vista previa. Desde 1.3.0: reemplazar el archivo de una imagen (mismo ID)  guardando el original. Desde 1.7.0: ajustes de WP Rocket por API (lista cerrada de claves, con copia y restore) y purga de caché. Desde 1.4.0: diagnóstico de correo (envío de prueba con registro) y lectura de los ajustes que usa la acción Email de los formularios Bricks.
+ * Version: 1.7.0
  * Author: Lucuma Agency
  * Requires PHP: 7.4
  */
@@ -21,7 +21,7 @@ class Lucuma_Bricks_Bridge {
 	const META_BACKUPS  = '_lucuma_bricks_backups';
 	const OPT_CLASSES   = 'bricks_global_classes';
 	const MAX_BACKUPS   = 5;
-	const VERSION       = '1.6.0';
+	const VERSION       = '1.7.0';
 	/** Plantillas: tipo y ajustes (condiciones) tal como los guarda Bricks. */
 	const META_TPL_TYPE     = '_bricks_template_type';
 	const META_TPL_SETTINGS = '_bricks_template_settings';
@@ -139,6 +139,16 @@ class Lucuma_Bricks_Bridge {
 		] );
 		register_rest_route( self::NS, '/forms/email-source', [
 			'methods' => 'GET', 'permission_callback' => $admin, 'callback' => [ __CLASS__, 'form_email_source' ],
+		] );
+		register_rest_route( self::NS, '/rocket', [
+			[ 'methods' => 'GET', 'permission_callback' => $admin, 'callback' => [ __CLASS__, 'rocket_get' ] ],
+			[ 'methods' => 'POST', 'permission_callback' => $admin, 'callback' => [ __CLASS__, 'rocket_set' ] ],
+		] );
+		register_rest_route( self::NS, '/rocket/restore', [
+			'methods' => 'POST', 'permission_callback' => $admin, 'callback' => [ __CLASS__, 'rocket_restore' ],
+		] );
+		register_rest_route( self::NS, '/rocket/purge', [
+			'methods' => 'POST', 'permission_callback' => $admin, 'callback' => [ __CLASS__, 'rocket_purge' ],
 		] );
 	}
 
@@ -1049,6 +1059,95 @@ all(); new MutationObserver(all).observe(document.body,{childList:true,subtree:t
 			$files[ $rel ] = [ 'settings_keys' => array_keys( $keys ), 'lines' => array_slice( $hits, 0, 150 ) ];
 		}
 		return [ 'bricks' => BRICKS_VERSION, 'files' => $files ];
+	}
+
+	/* ---------- WP Rocket: ajustes por API (1.7.0) ---------- */
+
+	const ROCKET_OPT    = 'wp_rocket_settings';
+	const ROCKET_BACKUP = 'lucuma_bridge_rocket_backup';
+	/** Claves que se pueden leer y cambiar. Fuera: licencia, claves de API, Cloudflare, Sucuri, CDN propio. */
+	const ROCKET_KEYS = [
+		'cache_mobile', 'do_caching_mobile_files', 'cache_logged_user', 'cache_ssl', 'cache_webp', 'emoji',
+		'cache_reject_uri', 'cache_reject_cookies', 'cache_reject_ua', 'cache_query_strings', 'cache_purge_pages',
+		'purge_cron_interval', 'purge_cron_unit',
+		'minify_css', 'minify_js', 'minify_concatenate_js', 'minify_google_fonts', 'exclude_css', 'exclude_js', 'exclude_inline_js',
+		'defer_all_js', 'exclude_defer_js', 'async_css', 'remove_unused_css', 'remove_unused_css_safelist',
+		'delay_js', 'delay_js_exclusions', 'delay_js_execution_safe_mode',
+		'lazyload', 'lazyload_iframes', 'lazyload_youtube', 'exclude_lazyload', 'image_dimensions',
+		'manual_preload', 'preload_links', 'preload_excluded_uri', 'preload_fonts', 'dns_prefetch', 'host_fonts_locally', 'auto_preload_fonts',
+		'cdn', 'control_heartbeat', 'heartbeat_site_behavior', 'heartbeat_admin_behavior', 'heartbeat_editor_behavior',
+		'database_revisions', 'database_auto_drafts', 'database_trashed_posts', 'database_spam_comments', 'database_trashed_comments',
+		'database_all_transients', 'database_optimize_tables', 'schedule_automatic_cleanup', 'automatic_cleanup_frequency',
+	];
+
+	private static function rocket_active() { return defined( 'WP_ROCKET_VERSION' ); }
+
+	/** GET /rocket: valores actuales de las claves permitidas y fecha de la copia. */
+	public static function rocket_get() {
+		if ( ! self::rocket_active() ) return new WP_Error( 'no_rocket', 'WP Rocket no está activo', [ 'status' => 404 ] );
+		$o = (array) get_option( self::ROCKET_OPT, [] );
+		$out = [];
+		foreach ( self::ROCKET_KEYS as $k ) if ( array_key_exists( $k, $o ) ) $out[ $k ] = $o[ $k ];
+		$bk = get_option( self::ROCKET_BACKUP );
+		return [ 'version' => WP_ROCKET_VERSION, 'settings' => $out, 'backup' => is_array( $bk ) ? $bk['date'] : null ];
+	}
+
+	/**
+	 * POST /rocket {"settings": {clave: valor}, "purge": true}. Solo claves de ROCKET_KEYS que ya existan;
+	 * el tipo sigue al valor actual (lista → lista de textos, número → entero, texto → texto). Una clave
+	 * inválida rechaza todo. Guarda la opción completa anterior en ROCKET_BACKUP (una copia, la última).
+	 */
+	public static function rocket_set( WP_REST_Request $req ) {
+		if ( ! self::rocket_active() ) return new WP_Error( 'no_rocket', 'WP Rocket no está activo', [ 'status' => 404 ] );
+		$b = (array) $req->get_json_params();
+		$in = isset( $b['settings'] ) && is_array( $b['settings'] ) ? $b['settings'] : [];
+		if ( ! $in ) return new WP_Error( 'empty', 'Falta "settings"', [ 'status' => 400 ] );
+		$o = (array) get_option( self::ROCKET_OPT, [] );
+		$bad = [];
+		$new = $o;
+		foreach ( $in as $k => $v ) {
+			if ( ! in_array( $k, self::ROCKET_KEYS, true ) || ! array_key_exists( $k, $o ) ) { $bad[] = $k; continue; }
+			if ( is_array( $o[ $k ] ) ) {
+				if ( ! is_array( $v ) ) { $bad[] = $k; continue; }
+				$new[ $k ] = array_values( array_filter( array_map( function ( $x ) { return trim( sanitize_text_field( (string) $x ) ); }, $v ), 'strlen' ) );
+			} elseif ( is_int( $o[ $k ] ) || is_bool( $o[ $k ] ) || is_numeric( $o[ $k ] ) ) {
+				if ( ! is_numeric( $v ) && ! is_bool( $v ) ) { $bad[] = $k; continue; }
+				$new[ $k ] = (int) $v;
+			} else {
+				if ( ! is_scalar( $v ) ) { $bad[] = $k; continue; }
+				$new[ $k ] = sanitize_text_field( (string) $v );
+			}
+		}
+		if ( $bad ) return new WP_Error( 'bad_keys', 'Claves no permitidas o con tipo inválido: ' . implode( ', ', $bad ), [ 'status' => 400 ] );
+		update_option( self::ROCKET_BACKUP, [ 'date' => current_time( 'mysql' ), 'settings' => $o ], false );
+		update_option( self::ROCKET_OPT, $new );
+		$changed = [];
+		foreach ( $in as $k => $v ) if ( $o[ $k ] !== $new[ $k ] ) $changed[] = $k;
+		$res = [ 'changed' => $changed ];
+		if ( ! empty( $b['purge'] ) ) $res['purged'] = self::rocket_do_purge();
+		return $res + self::rocket_get();
+	}
+
+	/** POST /rocket/restore: vuelve a la opción completa guardada antes del último POST /rocket. */
+	public static function rocket_restore() {
+		if ( ! self::rocket_active() ) return new WP_Error( 'no_rocket', 'WP Rocket no está activo', [ 'status' => 404 ] );
+		$bk = get_option( self::ROCKET_BACKUP );
+		if ( ! is_array( $bk ) || empty( $bk['settings'] ) ) return new WP_Error( 'no_backup', 'No hay copia previa', [ 'status' => 404 ] );
+		update_option( self::ROCKET_OPT, $bk['settings'] );
+		return [ 'restored' => $bk['date'], 'purged' => self::rocket_do_purge() ] + self::rocket_get();
+	}
+
+	/** POST /rocket/purge: vacía la caché de páginas y los archivos minificados (WP Rocket vuelve a precargar). */
+	public static function rocket_purge() {
+		if ( ! self::rocket_active() ) return new WP_Error( 'no_rocket', 'WP Rocket no está activo', [ 'status' => 404 ] );
+		return [ 'purged' => self::rocket_do_purge() ];
+	}
+
+	private static function rocket_do_purge() {
+		$done = [];
+		if ( function_exists( 'rocket_clean_domain' ) ) { rocket_clean_domain(); $done[] = 'pages'; }
+		if ( function_exists( 'rocket_clean_minify' ) ) { rocket_clean_minify(); $done[] = 'minify'; }
+		return $done;
 	}
 
 }
