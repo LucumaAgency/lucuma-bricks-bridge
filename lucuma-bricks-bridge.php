@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Lucuma Bricks Bridge
  * Description: Endpoint REST para leer y escribir el contenido Bricks de una página (y el header/footer de las plantillas) desde fuera (importa JSON en formato bricksCopiedElements). Con respaldo automático y restauración. Desde 1.1.0: tipo y condiciones de plantillas, crear plantillas, clases globales, noindex por página y vista previa privada de borradores. Desde 1.2.0: mapa de enlaces para navegar la vista previa. Desde 1.3.0: reemplazar el archivo de una imagen (mismo ID)  guardando el original. Desde 1.7.0: ajustes de WP Rocket por API (lista cerrada de claves, con copia y restore) y purga de caché. Desde 1.4.0: diagnóstico de correo (envío de prueba con registro) y lectura de los ajustes que usa la acción Email de los formularios Bricks.
- * Version: 1.7.1
+ * Version: 1.7.2
  * Author: Lucuma Agency
  * Requires PHP: 7.4
  */
@@ -21,7 +21,7 @@ class Lucuma_Bricks_Bridge {
 	const META_BACKUPS  = '_lucuma_bricks_backups';
 	const OPT_CLASSES   = 'bricks_global_classes';
 	const MAX_BACKUPS   = 5;
-	const VERSION       = '1.7.1';
+	const VERSION       = '1.7.2';
 	/** Plantillas: tipo y ajustes (condiciones) tal como los guarda Bricks. */
 	const META_TPL_TYPE     = '_bricks_template_type';
 	const META_TPL_SETTINGS = '_bricks_template_settings';
@@ -1089,7 +1089,7 @@ all(); new MutationObserver(all).observe(document.body,{childList:true,subtree:t
 		$out = [];
 		foreach ( self::ROCKET_KEYS as $k ) if ( array_key_exists( $k, $o ) ) $out[ $k ] = $o[ $k ];
 		$bk = get_option( self::ROCKET_BACKUP );
-		return [ 'version' => WP_ROCKET_VERSION, 'settings' => $out, 'backup' => is_array( $bk ) ? $bk['date'] : null ];
+		return [ 'version' => WP_ROCKET_VERSION, 'settings' => $out, 'backup' => is_array( $bk ) ? $bk['date'] : null, 'config' => self::rocket_config_info() ];
 	}
 
 	/**
@@ -1121,10 +1121,10 @@ all(); new MutationObserver(all).observe(document.body,{childList:true,subtree:t
 		if ( $bad ) return new WP_Error( 'bad_keys', 'Claves no permitidas o con tipo inválido: ' . implode( ', ', $bad ), [ 'status' => 400 ] );
 		update_option( self::ROCKET_BACKUP, [ 'date' => current_time( 'mysql' ), 'settings' => $o ], false );
 		update_option( self::ROCKET_OPT, $new );
-		self::rocket_regen();
+		$regen = self::rocket_regen();
 		$changed = [];
 		foreach ( $in as $k => $v ) if ( $o[ $k ] !== $new[ $k ] ) $changed[] = $k;
-		$res = [ 'changed' => $changed ];
+		$res = [ 'changed' => $changed, 'regen' => $regen ];
 		if ( ! empty( $b['purge'] ) ) $res['purged'] = self::rocket_do_purge();
 		return $res + self::rocket_get();
 	}
@@ -1150,8 +1150,25 @@ all(); new MutationObserver(all).observe(document.body,{childList:true,subtree:t
 	 * con el hook de guardado que carga en wp-admin; por REST no corre. Se llama a mano.
 	 */
 	private static function rocket_regen() {
-		if ( function_exists( 'rocket_generate_config_file' ) ) rocket_generate_config_file();
-		if ( function_exists( 'flush_rocket_htaccess' ) ) flush_rocket_htaccess();
+		$done = [];
+		if ( ! function_exists( 'rocket_generate_config_file' ) && defined( 'WP_ROCKET_FUNCTIONS_PATH' ) && is_readable( WP_ROCKET_FUNCTIONS_PATH . 'files.php' ) ) {
+			require_once WP_ROCKET_FUNCTIONS_PATH . 'files.php';
+		}
+		if ( function_exists( 'rocket_generate_config_file' ) ) { rocket_generate_config_file(); $done[] = 'config'; }
+		if ( function_exists( 'flush_rocket_htaccess' ) ) { flush_rocket_htaccess(); $done[] = 'htaccess'; }
+		return $done;
+	}
+
+	/** Lo que el archivo de configuración de WP Rocket tiene de verdad (lo que lee la caché al servir). */
+	private static function rocket_config_info() {
+		if ( ! defined( 'WP_ROCKET_CONFIG_PATH' ) ) return null;
+		$host = strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+		$f = WP_ROCKET_CONFIG_PATH . $host . '.php';
+		if ( ! is_readable( $f ) ) return [ 'file' => basename( $f ), 'exists' => false ];
+		$src = (string) file_get_contents( $f );
+		preg_match( '/\$rocket_cache_reject_uri\s*=\s*([^;]*);/', $src, $m );
+		return [ 'file' => basename( $f ), 'exists' => true, 'mtime' => gmdate( 'c', filemtime( $f ) ), 'reject_uri' => $m[1] ?? null,
+			'fn_generate' => function_exists( 'rocket_generate_config_file' ) ];
 	}
 
 	private static function rocket_do_purge() {
